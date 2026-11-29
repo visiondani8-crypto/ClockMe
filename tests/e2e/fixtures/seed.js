@@ -16,7 +16,7 @@
   for(let d = 62; d >= 1; d--){
     const day = addDays(today, -d), wd = new Date(day).getDay();
     if([1,3,4].includes(wd) || (wd===0 && d%2===0)){ const s = day + 9*3600000; S.shifts.push({id:uid(), jobId:j.id, start:s, end:s + 8.5*3600000, breakMin:30, rate:j.rate, extraPct:0, tips:0, notes:""}); }
-    if(wd===5 || wd===6){ const s = day + 19*3600000; S.shifts.push({id:uid(), jobId:j2.id, start:s, end:s + 7*3600000, breakMin:0, rate:j2.rate, extraPct:0, tips:0, notes:""}); }
+    if(wd===5 || wd===6){ const s = day + 19*3600000; S.shifts.push({id:uid(), jobId:j2.id, start:s, end:s + 7*3600000, breakMin:0, rate:j2.rate, extraPct:0, tips:8 + (d % 3) * 4, cashTips:(d % 2) * 6, notes:""}); }
   }
   S.roster = {on:true, months:2, until:0, since:Date.now(), skips:[], entries:[1,3,4].map(day=>({id:uid(), day, jobId:j.id, start:"09:00", end:"17:30", breakMin:30})).concat([{id:uid(), day:6, jobId:j2.id, start:"19:00", end:"02:00", breakMin:0}])};
   S.business = Object.assign(blankBiz(), {name: st.name || "Your Name", address:"1 Example Street\nBootle L20 1AA", email: st.email || "you@example.com", bankName:"Example Bank", accountName: st.name || "Your Name", sortCode:"00-00-00", accountNumber:"00000000"});

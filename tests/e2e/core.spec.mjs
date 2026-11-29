@@ -85,5 +85,6 @@ test("the real rota function answers not_setup without an AI key, and the app sa
   await page.evaluate(() => A.openImport());
   await page.setInputFiles("#imp-file", new URL("./fixtures/rota.jpg", import.meta.url).pathname);
   await page.click("[data-act=importRead]");
-  await expect.poll(() => page.evaluate(() => UI.sheet && UI.sheet.data.code)).toBe("not_setup");
+  // The photo is shrunk in the browser and the function loads cold, which can pass 8 s when the whole suite runs at once.
+  await expect.poll(() => page.evaluate(() => UI.sheet && UI.sheet.data.code), { timeout: 25000 }).toBe("not_setup");
 });
