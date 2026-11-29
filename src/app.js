@@ -81,7 +81,7 @@ const uid = () => Math.random().toString(36).slice(2,9) + Date.now().toString(36
 const SAFE_ID = /^[A-Za-z0-9_-]{1,64}$/, HEX = /^#[0-9a-fA-F]{3,8}$/, HHMM = /^\d{1,2}:\d{2}$/;
 const NUM_KEYS = new Set(["v","updatedAt","rate","breakMin","extraPct","tips","target","deadline","pct","amount","qty","total","subtotal","vat","vatPct","hours",
   "from","to","issue","due","createdAt","paidAt","sentAt","terms","next","statePct","customPct","pensionPct","fixedIncome","weekStart","months","until","since",
-  "day","holidayPct","breakAfter","nightStart","nightEnd","nightPct","otAfter","otMult","breakStart","breakSec","gross","net","tax","ni","pinFails","pinUntil","pinLast"]);
+  "day","holidayPct","breakAfter","nightStart","nightEnd","nightPct","otAfter","otMult","breakStart","breakSec","gross","net","tax","ni","pinFails","pinUntil","pinLast","cashTips"]);
 const ENUMS = () => ({region:[...Object.keys(REGIONS), "custom"], customCur:CURRENCIES, appearance:THEMES.map(t => t[0]), payFreq:Object.keys(FREQS),
   ageBand:["21+","18-20","u18","app"], loan:Object.keys(LOANS), filing:["single","married"], workType:["employed","self","both"]});
 function cleanData(o){
@@ -293,11 +293,11 @@ function paydays(){
 
 /* ============ Pay engine ============ */
 const jobById = id => S.jobs.find(j => j.id === id);
-function zero(){ return {hours:0,base:0,premium:0,premHours:0,ot:0,otHours:0,tips:0,holHours:0,sickHours:0,holEarned:0,parts:{}}; }
+function zero(){ return {hours:0,base:0,premium:0,premHours:0,ot:0,otHours:0,tips:0,cashTips:0,holHours:0,sickHours:0,holEarned:0,parts:{}}; }
 function addPB(a, b){
   const o = zero();
   for(const k of ["hours","premHours","otHours","holHours","sickHours","holEarned"]) o[k] = (a[k]||0) + (b[k]||0);
-  for(const k of ["base","premium","ot","tips"]) o[k] = r2(a[k] + b[k]);
+  for(const k of ["base","premium","ot","tips","cashTips"]) o[k] = r2((a[k]||0) + (b[k]||0));
   o.parts = Object.assign({}, a.parts);
   for(const k in b.parts) o.parts[k] = r2((o.parts[k]||0) + b.parts[k]);
   return o;
@@ -313,14 +313,16 @@ function isNight(ms, job){
 /* Splits the shift at every midnight and night-window edge so each slice gets its own day's rate. */
 const shiftType = s => s.type || "work";
 function payShift(sh){
-  const r = zero(); r.tips = +sh.tips || 0;
+  // Tips: sh.tips are card tips (paid through wages, so on the payslip); sh.cashTips are kept in cash.
+  // r.tips is all tips; r.cashTips is the cash part, which payslip checks leave out.
+  const r = zero(); r.cashTips = Math.max(0, +sh.cashTips || 0); r.tips = Math.max(0, +sh.tips || 0) + r.cashTips;
   const total = sh.end - sh.start;
   if(!(total > 0)) return r;
   const job = jobById(sh.jobId);
   const type = shiftType(sh);
   if(type !== "work"){ // holiday is paid at the basic rate; sick is unpaid unless marked as paid
     const h = Math.max(0, total - (sh.breakMin||0)*60000) / 3600000;
-    r.tips = 0;
+    r.tips = 0; r.cashTips = 0;
     if(type === "holiday"){ r.hours = h; r.holHours = h; r.base = r2(h * (+sh.rate||0)); }
     else { r.sickHours = h; if(sh.paidSick){ r.hours = h; r.base = r2(h * (+sh.rate||0)); } }
     return r;
@@ -360,7 +362,7 @@ function payShift(sh){
     for(const [label, p] of parts){ const amt = segBase*p/100; r.parts[label] = (r.parts[label]||0) + amt; }
   }
   // Round each line to the penny, the way a payslip does, so totals always add up.
-  r.base = r2(r.base); r.tips = r2(r.tips);
+  r.base = r2(r.base); r.tips = r2(r.tips); r.cashTips = r2(r.cashTips);
   for(const k in r.parts) r.parts[k] = r2(r.parts[k]);
   r.premium = r2(Object.values(r.parts).reduce((a,b)=>a+b,0));
   if(job && job.holiday === "rolled" && +job.holidayPct){ // rolled-up holiday pay on top of each shift
@@ -1234,7 +1236,8 @@ function insightsView(C){
         <div class="line"><span>Base pay</span><span>${money(t.base)}</span></div>
         ${parts.map(([l,v])=>`<div class="line ind"><span>${esc(l)}</span><span class="g">${money(v)}</span></div>`).join("")}
         ${t.ot>0?`<div class="line ind"><span>Overtime (${hrs(t.otHours)})</span><span class="g">${money(t.ot)}</span></div>`:""}
-        ${t.tips>0?`<div class="line"><span>Tips</span><span>${money(t.tips)}</span></div>`:""}
+        ${t.tips-t.cashTips>0?`<div class="line"><span>Card tips</span><span>${money(r2(t.tips-t.cashTips))}</span></div>`:""}
+        ${t.cashTips>0?`<div class="line"><span>Cash tips</span><span>${money(t.cashTips)}</span></div>`:""}
         <hr><div class="line b"><span>Gross pay</span><span>${money(gross(t))}</span></div>
         ${C.tax.on&&C.tax.income>0?ded.map(([n,v])=>`<div class="line"><span>${esc(n)}</span><span class="r">−${money(v)}</span></div>`).join("")+`<hr><div class="line b"><span>${C.label}</span><span>${money(shown)}</span></div>`:""}
       </div>
@@ -1244,9 +1247,46 @@ function insightsView(C){
     </div>
     ${(()=>{ if(per !== "week") return ""; const rows = S.jobs.filter(j=>!j.archived).map(j => { const c = contractOn(j, a); if(!c || !(+c.hours)) return null; const h = C.total(inP.filter(s=>s.jobId===j.id && shiftType(s)!=="sick")).hours; return {j, c, h}; }).filter(Boolean);
       return rows.length ? `<div class="panel" style="padding:14px;display:flex;flex-direction:column;gap:10px"><h2>Contracted hours</h2>${rows.map(r => { const diff = r.h - r.c.hours; return `<div class="card" style="padding:12px;display:flex;flex-direction:column;gap:8px"><div class="between small"><span class="row" style="gap:8px;font-weight:600"><span style="color:${r.j.color}">${ico(r.j.icon,"ico-sm")}</span>${esc(r.j.name)}</span><b class="num">${hrs(r.h)} of ${hrs(r.c.hours)}</b></div><div class="progress"><i style="width:${Math.min(100, r.h/r.c.hours*100)}%;background:${r.j.color}"></i></div><span class="xs" style="color:${diff>0.01?"var(--green)":diff<-0.01?"var(--orange)":"var(--muted)"}">${Math.abs(diff)<0.01?"Exactly your contracted hours":diff>0?`${hrs(diff)} over your contract`:`${hrs(-diff)} under your contract`}</span></div>`; }).join("")}</div>` : ""; })()}
+    ${tipsPanel(C, inP, t, per)}
     ${jobsRows.length>1?`<div class="panel" style="padding:14px;display:flex;flex-direction:column;gap:10px"><h2>By job</h2>${jobsRows.map(r=>`<div class="card" style="padding:12px;display:flex;flex-direction:column;gap:8px">
       <div class="between small"><span class="row" style="gap:8px;font-weight:600"><span style="color:${r.j?r.j.color:"var(--muted)"}">${ico(r.j?r.j.icon:"briefcase","ico-sm")}</span>${esc(r.j?r.j.name:"Unassigned")}</span><b class="num">${money(r.v)}</b></div>
       <div class="progress"><i style="width:${r.v/sum*100}%;background:${r.j?r.j.color:"#888"}"></i></div><span class="xs muted">${hrs(r.h)}</span></div>`).join("")}</div>`:""}
+  </div>`;
+}
+
+/* Tips for the period on the Stats tab: total, card/cash split, per hour and per shift, best day, by job.
+   Shown only when the period has tips. "Best day" looks at the last 12 weeks so it has enough shifts to mean something. */
+const tipsOf = s => shiftType(s) === "work" ? (+s.tips || 0) + (+s.cashTips || 0) : 0;
+function tipsPanel(C, inP, t, per){
+  if(!(t.tips > 0)) return "";
+  const card = r2(t.tips - t.cashTips), cash = t.cashTips;
+  // Averages only count jobs that got tips this period, so a job that never has tips doesn't drag them down.
+  const tipJobs = new Set(inP.filter(s => tipsOf(s) > 0).map(s => s.jobId));
+  const worked = inP.filter(s => shiftType(s) === "work" && !isFuture(s) && tipJobs.has(s.jobId));
+  const wt = C.total(worked), tipped = worked.filter(s => tipsOf(s) > 0).length;
+  const since = addDays(startOfDay(Date.now()), -84), byDay = {};
+  for(const s of S.shifts) if(shiftType(s) === "work" && !isFuture(s) && s.start >= since && tipJobs.has(s.jobId)){ const d = new Date(s.start).getDay(); (byDay[d] = byDay[d] || []).push(tipsOf(s)); }
+  const days = Object.entries(byDay).filter(([, l]) => l.length >= 2).map(([d, l]) => [+d, l.reduce((a, b) => a + b, 0) / l.length]).filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]);
+  const enough = Object.values(byDay).flat().filter(v => v > 0).length >= 4;
+  const best = enough && days.length >= 2 ? days[0] : null;
+  const jobs = {};
+  for(const s of inP){ const v = tipsOf(s); if(v > 0) jobs[s.jobId] = r2((jobs[s.jobId] || 0) + v); }
+  const jobRows = Object.entries(jobs).sort((a, b) => b[1] - a[1]);
+  const cardPct = Math.round(card / t.tips * 100);
+  return `<div class="panel" id="tips-panel" style="padding:14px;display:flex;flex-direction:column;gap:12px"><h2>Tips</h2>
+    <div class="card" style="padding:14px;display:flex;flex-direction:column;gap:10px">
+      <div class="between"><b class="num" style="font-size:26px">${money(t.tips)}</b><span class="xs muted">this ${per}</span></div>
+      ${card > 0 && cash > 0 ? `<div class="progress" role="img" aria-label="Card ${cardPct}%, cash ${100 - cardPct}%"><i style="width:${cardPct}%;background:var(--ic2)"></i></div>` : ""}
+      <div class="between small"><span>Card <b class="num">${money(card)}</b></span><span>Cash <b class="num">${money(cash)}</b></span></div>
+    </div>
+    <div class="card lines num">
+      <div class="line"><span>Per hour worked</span><span>${wt.hours > 0 ? money(wt.tips / wt.hours) : "—"}</span></div>
+      <div class="line"><span>Per shift, on average</span><span>${worked.length ? money(wt.tips / worked.length) : "—"}</span></div>
+      <div class="line"><span>Shifts with tips</span><span>${tipped} of ${worked.length}</span></div>
+      ${best ? `<div class="line"><span>Best day for tips</span><span>${new Date(2024, 0, 7 + best[0]).toLocaleDateString(undefined, {weekday:"long"})} · ${money(best[1])} avg</span></div>` : ""}
+      ${jobRows.length > 1 ? jobRows.map(([id, v]) => { const j = jobById(id); return `<div class="line ind"><span>${esc(j ? j.name : "Unassigned")}</span><span>${money(v)}</span></div>`; }).join("") : ""}
+    </div>
+    ${best ? `<div class="xs muted">Best day is worked out from your last 12 weeks.</div>` : ""}
   </div>`;
 }
 
@@ -1532,8 +1572,9 @@ function shiftSheet(){
       ${d.type==="sick"?`<div class="f"><span>My employer pays sick pay</span>${toggleHTML("sh-paidsick",'data-bind="paidSick" data-type="bool" data-rerender="1"',d.paidSick)}</div>`:""}
       ${d.type!=="sick"||d.paidSick?fRow(d.type==="holiday"?"Holiday pay rate":"Hourly rate",`<span class="unit">${curSymbol()}</span><input type="text" inputmode="decimal" autocomplete="off" id="sh-rate" data-bind="rate" data-type="num" value="${d.rate}" step="any">`):""}
       ${(d.type||"work")!=="work"?"":`${fRow("Extra for this shift",`<input type="text" inputmode="decimal" autocomplete="off" id="sh-extra" data-bind="extraPct" data-type="num" value="${d.extraPct||""}" placeholder="0" step="any" class="pct"><span class="unit">%</span>`)}
-      ${fRow("Tips",`<span class="unit">${curSymbol()}</span><input type="text" inputmode="decimal" autocomplete="off" id="sh-tips" data-bind="tips" data-type="num" value="${d.tips||""}" placeholder="0.00" step="any">`)}`}
-    </div><div class="foot">${d.type==="holiday"?"Holiday is paid at your basic rate with no extras, and comes off your holiday balance.":d.type==="sick"?"Statutory Sick Pay isn't worked out here. If your employer pays you for sick days, turn it on and set the rate.":"Day, night and holiday extras come from the job automatically. Use \"Extra for this shift\" for one-offs, like covering a colleague."}</div></div>
+      ${fRow("Card tips",`<span class="unit">${curSymbol()}</span><input type="text" inputmode="decimal" autocomplete="off" id="sh-tips" data-bind="tips" data-type="num" value="${d.tips||""}" placeholder="0.00" step="any">`)}
+      ${fRow("Cash tips",`<span class="unit">${curSymbol()}</span><input type="text" inputmode="decimal" autocomplete="off" id="sh-cashtips" data-bind="cashTips" data-type="num" value="${d.cashTips||""}" placeholder="0.00" step="any">`)}`}
+    </div><div class="foot">${d.type==="holiday"?"Holiday is paid at your basic rate with no extras, and comes off your holiday balance.":d.type==="sick"?"Statutory Sick Pay isn't worked out here. If your employer pays you for sick days, turn it on and set the rate.":"Day, night and holiday extras come from the job automatically. Use \"Extra for this shift\" for one-offs, like covering a colleague. Card tips come through your wages; cash tips are the ones you keep in hand, so payslip checks leave them out."}</div></div>
     <div class="fsec"><label class="h">This shift</label><div id="sh-warn">${shiftWarnings()}</div><div class="card lines num preview" id="sh-preview">${shiftPreview()}</div></div>
     <div class="fsec"><label class="h">Notes</label><div class="fgroup"><textarea id="sh-notes" data-bind="notes" placeholder="Optional">${esc(d.notes)}</textarea></div></div>
     ${d.id?`<button class="btn ghost" data-act="repeatShift" style="width:100%">${ico("repeat","ico-sm")} Repeat this shift today</button><button class="danger" data-act="delShift">Delete shift</button>`:""}
@@ -1567,11 +1608,12 @@ function shiftWarnings(){
 }
 function shiftPreview(){
   const d = UI.sheet.data, j = jobById(d.jobId);
-  const p = payShift({start:d.start, end:resolvedEnd(d), breakMin:num(d.breakMin), rate:num(d.rate), extraPct:num(d.extraPct), tips:num(d.tips), jobId:d.jobId});
+  const p = payShift({start:d.start, end:resolvedEnd(d), breakMin:num(d.breakMin), rate:num(d.rate), extraPct:num(d.extraPct), tips:num(d.tips), cashTips:num(d.cashTips), jobId:d.jobId});
   return `<div class="line"><span>Paid time</span><span>${hrs(p.hours)}</span></div>
     <div class="line"><span>Base pay</span><span>${money(p.base)}</span></div>
     ${Object.entries(p.parts).sort((a,b)=>b[1]-a[1]).map(([l,v])=>`<div class="line"><span>${esc(l)}</span><span class="g">${money(v)}</span></div>`).join("")}
-    ${p.tips>0?`<div class="line"><span>Tips</span><span>${money(p.tips)}</span></div>`:""}
+    ${p.tips-p.cashTips>0?`<div class="line"><span>Card tips</span><span>${money(r2(p.tips-p.cashTips))}</span></div>`:""}
+    ${p.cashTips>0?`<div class="line"><span>Cash tips</span><span>${money(p.cashTips)}</span></div>`:""}
     <hr><div class="line b"><span>Total</span><span>${money(gross(p))}</span></div>
     ${j&&j.otOn?`<div class="xs muted">Overtime is worked out weekly once you pass ${j.otAfter}h, so it shows in your totals.</div>`:""}`;
 }
@@ -1972,6 +2014,8 @@ function defaultPayslipRange(){
   const ws = weekStart(Date.now()); return [addDays(ws,-7), addDays(ws,-1)];
 }
 function payslipShifts(from, to){ return S.shifts.filter(s => !(jobById(s.jobId)||{}).selfEmployed && !isFuture(s) && s.start >= startOfDay(from) && s.start < addDays(startOfDay(to),1)).sort((a,b)=>a.start-b.start); }
+// What the payslip should show: everything except cash tips (those are paid in hand, not through wages).
+const payslipExpected = t => r2(gross(t) - (t.cashTips || 0));
 function payslipVerdict(diff){
   if(Math.abs(diff) < 0.01) return ["ok","Matches to the penny"];
   if(Math.abs(diff) < 1) return ["ok","Within £1, likely rounding".replace("£", curSymbol())];
@@ -1979,10 +2023,11 @@ function payslipVerdict(diff){
 }
 function payslipResult(){
   const d = UI.sheet.data, C = lastC || context();
-  const list = payslipShifts(d.from, d.to), t = C.total(list), exp = gross(t), g = num(d.gross), n = num(d.net);
+  const list = payslipShifts(d.from, d.to), t = C.total(list), exp = payslipExpected(t), g = num(d.gross), n = num(d.net);
   const [cls, msg] = g > 0 ? payslipVerdict(r2(g - exp)) : ["", ""];
   return `<div class="card lines num">
     <div class="line"><span>Your shifts (${list.length} · ${hrs(t.hours)})</span><span>${money(exp)}</span></div>
+    ${t.cashTips>0?`<div class="xs muted">Leaves out ${money(t.cashTips)} of cash tips, which never appear on a payslip.</div>`:""}
     ${g>0?`<div class="line"><span>Gross on payslip</span><span>${money(g)}</span></div><hr>
       <div class="verdict ${cls}">${ico(cls==="under"?"triangle-alert":cls==="over"?"info":"circle-check","ico-sm")}<b>${msg}</b></div>
       ${cls==="under"?`<div class="xs muted">Check for missing shifts, a wrong rate or missing extra pay below, then speak to your manager or payroll.</div>`:cls==="over"?`<div class="xs muted">This is often holiday pay, back pay, a bonus or a shift you haven't logged.</div>`:""}`
@@ -2298,7 +2343,7 @@ function finishOnboarding(){
 /* ============ Actions ============ */
 function newJob(){ return {id:uid(), contracts:[], holiday:"none", holidayPct:12.07, breakAfter:0, name:"", rate:0, icon:"briefcase", color:PALETTE[S.jobs.length % PALETTE.length], breakMin:0, weekday:[0,0,0,0,0,0,0], nightOn:false, nightStart:1320, nightEnd:360, nightPct:0, otOn:false, otAfter:40, otMult:1.5, special:[], archived:false, selfEmployed:false, client:{name:"",address:"",email:""}}; }
 function openShift(s, dayMs, type){
-  if(s){ UI.sheet = {kind:"shift", data:{id:s.id, type:shiftType(s), paidSick:!!s.paidSick, jobId:s.jobId, start:s.start, endTime:toT(s.end), breakMin:s.breakMin, breakTouched:true, rate:s.rate, extraPct:s.extraPct, tips:s.tips, notes:s.notes}}; }
+  if(s){ UI.sheet = {kind:"shift", data:{id:s.id, type:shiftType(s), paidSick:!!s.paidSick, jobId:s.jobId, start:s.start, endTime:toT(s.end), breakMin:s.breakMin, breakTouched:true, rate:s.rate, extraPct:s.extraPct, tips:s.tips, cashTips:s.cashTips||0, notes:s.notes}}; }
   else {
     const j = activeJobs()[0]; const st = new Date(dayMs || Date.now()); st.setHours(9,0,0,0);
     const q = j ? quickTimes(j.id)[0] : null;
@@ -2337,12 +2382,12 @@ async function saveFile(filename, data){
 async function exportCSV(){
   if(!S.shifts.length){ toast("No shifts to export yet"); return; }
   const C = context();
-  const head = ["Date","Job","Start","End","Unpaid break (min)","Paid hours","Rate","Base pay","Premium pay","Premium details","Overtime hours","Overtime pay","Tips","Gross","Type","Status"].concat(C.tax.on?["Est. deductions","Est. after tax"]:[]).concat(["Notes"]);
+  const head = ["Date","Job","Start","End","Unpaid break (min)","Paid hours","Rate","Base pay","Premium pay","Premium details","Overtime hours","Overtime pay","Tips","Cash tips","Gross","Type","Status"].concat(C.tax.on?["Est. deductions","Est. after tax"]:[]).concat(["Notes"]);
   const q = v => { v = String(v ?? ""); return /[",\n]/.test(v) ? `"${v.replace(/"/g,'""')}"` : v; };
   const rows = [head.map(q).join(",")];
   for(const s of [...S.shifts].sort((a,b)=>a.start-b.start)){
     const p = C.pay(s), j = jobById(s.jobId), g = gross(p);
-    const r = [toD(s.start), j?j.name:"", toT(s.start), toT(s.end), s.breakMin, p.hours.toFixed(2), (+s.rate).toFixed(2), p.base.toFixed(2), p.premium.toFixed(2), Object.entries(p.parts).map(([l,v])=>`${l}: ${v.toFixed(2)}`).join("; "), p.otHours.toFixed(2), p.ot.toFixed(2), p.tips.toFixed(2), g.toFixed(2), {work:"Work",holiday:"Holiday",sick:s.paidSick?"Sick (paid)":"Sick (unpaid)"}[shiftType(s)], isFuture(s)?"Scheduled":"Worked"];
+    const r = [toD(s.start), j?j.name:"", toT(s.start), toT(s.end), s.breakMin, p.hours.toFixed(2), (+s.rate).toFixed(2), p.base.toFixed(2), p.premium.toFixed(2), Object.entries(p.parts).map(([l,v])=>`${l}: ${v.toFixed(2)}`).join("; "), p.otHours.toFixed(2), p.ot.toFixed(2), p.tips.toFixed(2), p.cashTips.toFixed(2), g.toFixed(2), {work:"Work",holiday:"Holiday",sick:s.paidSick?"Sick (paid)":"Sick (unpaid)"}[shiftType(s)], isFuture(s)?"Scheduled":"Worked"];
     if(C.tax.on){ const n = C.shown(g); r.push((g-n).toFixed(2), n.toFixed(2)); }
     r.push(s.notes||""); rows.push(r.map(q).join(","));
   }
@@ -2739,7 +2784,7 @@ const A = {
     try{ S.settings.pinHash = await makePinHash(d.pin); }catch(e){ UI.sheet = null; render(); toast("A passcode can't be set in this browser"); return; }
     delete S.settings.pinSalt; Object.assign(S.settings, {pinOn:true, pinFails:0, pinUntil:0, pinLast:0}); UI.sheet = null; save(); render(); toast("Passcode lock is on");
   },
-  shiftType(el){ const d = UI.sheet.data; d.type = el.dataset.v; const j = jobById(d.jobId); if(d.type !== "work" && !d.id){ d.extraPct = 0; d.tips = 0; } if(d.type==="holiday" && j && !d.id){ d.rate = j.rate; } render(); },
+  shiftType(el){ const d = UI.sheet.data; d.type = el.dataset.v; const j = jobById(d.jobId); if(d.type !== "work" && !d.id){ d.extraPct = 0; d.tips = 0; d.cashTips = 0; } if(d.type==="holiday" && j && !d.id){ d.rate = j.rate; } render(); },
   quickTime(el){ const d = UI.sheet.data, [a,b] = el.dataset.v.split("–"); d.start = atTime(d.start, a); d.endTime = b; if(!d.breakTouched) d.breakMin = breakFor(jobById(d.jobId), d.start, resolvedEnd(d)); render(); },
   bookHoliday(){ if(!activeJobs().length){ A.newJob(); return; } openShift(null, Date.now(), "holiday"); },
   openPayslip(){ if(!proOK("payslip")) return; const [f,t] = defaultPayslipRange(); UI.sheet = {kind:"payslip", data:{from:f, to:t, gross:"", net:""}}; render(); },
@@ -2881,7 +2926,7 @@ const A = {
     const s = UI.sheet, d = s.data;
     if(s.kind==="shift"){
       const old = d.id ? S.shifts.find(x=>x.id===d.id) : null;
-      const rec = Object.assign({}, old || {}, {id:d.id||uid(), jobId:d.jobId, start:d.start, end:resolvedEnd(d), breakMin:Math.max(0,Math.round(num(d.breakMin))), rate:Math.max(0,r2(num(d.rate))), extraPct:(d.type||"work")==="work"?clamp(num(d.extraPct),-100,500):0, tips:(d.type||"work")==="work"?Math.max(0,r2(num(d.tips))):0, notes:d.notes||"", type:d.type||"work", paidSick:d.type==="sick"&&!!d.paidSick});
+      const rec = Object.assign({}, old || {}, {id:d.id||uid(), jobId:d.jobId, start:d.start, end:resolvedEnd(d), breakMin:Math.max(0,Math.round(num(d.breakMin))), rate:Math.max(0,r2(num(d.rate))), extraPct:(d.type||"work")==="work"?clamp(num(d.extraPct),-100,500):0, tips:(d.type||"work")==="work"?Math.max(0,r2(num(d.tips))):0, cashTips:(d.type||"work")==="work"?Math.max(0,r2(num(d.cashTips))):0, notes:d.notes||"", type:d.type||"work", paidSick:d.type==="sick"&&!!d.paidSick});
       if(old) rec.edited = true;
       const i = S.shifts.findIndex(x=>x.id===rec.id); if(i>=0) S.shifts[i] = rec; else S.shifts.push(rec);
       if(d.fromClock){
@@ -2960,7 +3005,7 @@ const A = {
     } else if(s.kind==="pay"){
       S.settings.payFreq = d.payFreq; S.settings.payday = d.payday; UI.sheet = null; toast("Pay schedule saved");
     } else if(s.kind==="payslip"){
-      const C = lastC || context(), exp = gross(C.total(payslipShifts(d.from, d.to)));
+      const C = lastC || context(), exp = payslipExpected(C.total(payslipShifts(d.from, d.to)));
       S.payslips.push({id:uid(), from:startOfDay(d.from), to:startOfDay(d.to), expected:exp, gross:r2(num(d.gross)), net:r2(num(d.net)), createdAt:Date.now()});
       const [cls] = payslipVerdict(r2(num(d.gross) - exp));
       track("payslip_checked", {result: cls});
